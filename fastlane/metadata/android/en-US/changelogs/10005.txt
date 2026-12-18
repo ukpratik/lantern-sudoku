@@ -1,0 +1,3 @@
+• New: Settings › Support Lantern. If you enjoy the app, you can leave an optional tip. Tips unlock nothing; every feature stays free.
+• Google Play version only: tips go through Google Play billing, the one permission this version now asks for. Still no internet access.
+• Google Play version only: Settings › Rate on Google Play. After a solved puzzle, Google Play's rating dialog may appear now and then, at most once a day.

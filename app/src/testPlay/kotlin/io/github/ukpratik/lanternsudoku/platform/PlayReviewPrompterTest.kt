@@ -22,5 +22,6 @@ class PlayReviewPrompterTest {
         val fake = FakeReviewManager(ApplicationProvider.getApplicationContext())
         PlayReviewPrompter(fake).launch(activity) // completes without error: request → launch
         assertThat(StoreReview.prompter(activity)).isInstanceOf(PlayReviewPrompter::class.java)
+        assertThat(StoreReview.OFFERS_STORE_RATING).isTrue() // Settings › Rate on Google Play
     }
 }

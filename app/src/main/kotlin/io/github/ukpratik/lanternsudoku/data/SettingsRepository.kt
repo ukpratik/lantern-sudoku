@@ -42,9 +42,24 @@ data class Settings(
 
 /**
  * App bookkeeping kept next to the settings (LLD §2.2), never shown in Settings: coach-mark progress (US-024) and the
- * rate prompt's dates (US-025). [coachMarks] is null until the first game decides it.
+ * first launch's date. [coachMarks] is null until the first game decides it. The rate prompt's state is [ReviewState].
  */
-data class AppMarks(val coachMarks: Int? = null, val firstLaunchEpochDay: Long? = null, val lastReviewPromptAt: Long = 0)
+data class AppMarks(val coachMarks: Int? = null, val firstLaunchEpochDay: Long? = null)
+
+/**
+ * The review bookkeeping kept in the settings DataStore (so Android backup carries it to a reinstall, NFR-010).
+ *
+ * @property milestoneCount puzzles solved, no upper limit.
+ * @property lastReviewAskEpochDay local date of the last request, or null if never asked.
+ * @property reviewAskCount requests made on this install (shown or not: Play doesn't say).
+ * @property rateTappedManually the player opened the store listing from Settings › Rate on Google Play.
+ */
+data class ReviewState(
+    val milestoneCount: Int = 0,
+    val lastReviewAskEpochDay: Long? = null,
+    val reviewAskCount: Int = 0,
+    val rateTappedManually: Boolean = false,
+)
 
 /** Settings › Theme (US-020). Stored by name, so reordering never changes a saved choice. */
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -68,7 +83,19 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             )
         }
 
-    val marks: Flow<AppMarks> = prefs.map { p -> AppMarks(p[COACH_MARKS], p[FIRST_LAUNCH], p[LAST_REVIEW] ?: 0) }
+    val marks: Flow<AppMarks> = prefs.map { p -> AppMarks(p[COACH_MARKS], p[FIRST_LAUNCH]) }
+
+    /** US-025: the rate prompt's bookkeeping. In this DataStore, so backup and device transfer carry it (NFR-010). */
+    val reviewState: Flow<ReviewState> = prefs.map { p ->
+        ReviewState(
+            milestoneCount = p[MILESTONE_COUNT] ?: 0,
+            lastReviewAskEpochDay = p[LAST_REVIEW_ASK_DAY],
+            reviewAskCount = p[REVIEW_ASK_COUNT] ?: 0,
+            rateTappedManually = p[RATE_TAPPED_MANUALLY] ?: false,
+        )
+    }
+
+    suspend fun reviewState(): ReviewState = reviewState.first()
 
     suspend fun marks(): AppMarks = marks.first()
 
@@ -82,9 +109,34 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         store.edit { if (it[FIRST_LAUNCH] == null) it[FIRST_LAUNCH] = epochDay }
     }
 
-    /** US-025 "at most once per 60 days": when the review flow was last requested (shown or not, Play decides). */
-    suspend fun recordReviewPrompt(atMs: Long) {
-        store.edit { it[LAST_REVIEW] = atMs }
+    /**
+     * US-025: one more puzzle solved. The first time, the counter starts from [existingSolved] (the database's count,
+     * which already includes this puzzle) so players from before 1.0.5 keep their progress towards the milestone.
+     */
+    suspend fun recordPuzzleSolved(existingSolved: suspend () -> Int) {
+        val seed = if (prefs.first()[MILESTONE_COUNT] == null) existingSolved().coerceAtLeast(1) else null
+        store.edit { p ->
+            val current = p[MILESTONE_COUNT]
+            p[MILESTONE_COUNT] = when {
+                current == null -> seed ?: 1
+                current == Int.MAX_VALUE -> current
+                else -> current + 1
+            }
+        }
+    }
+
+    /** US-025: the review flow was requested today (shown or not, Play decides and doesn't say). */
+    suspend fun recordReviewAsk(epochDay: Long) {
+        store.edit { p ->
+            p[LAST_REVIEW_ASK_DAY] = epochDay
+            p[REVIEW_ASK_COUNT] = (p[REVIEW_ASK_COUNT] ?: 0) + 1
+            p.remove(LEGACY_LAST_REVIEW) // 1.0.1 to 1.0.3's 60-day timestamp, no longer read
+        }
+    }
+
+    /** US-025: Settings › Rate on Google Play was tapped; the app never asks again. */
+    suspend fun setRateTappedManually() {
+        store.edit { it[RATE_TAPPED_MANUALLY] = true }
     }
 
     suspend fun setAutoCleanupNotes(on: Boolean) {
@@ -136,6 +188,10 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val SHOW_TIMER = booleanPreferencesKey("show_timer")
         val COACH_MARKS = intPreferencesKey("coach_marks_done")
         val FIRST_LAUNCH = longPreferencesKey("first_launch_epoch_day")
-        val LAST_REVIEW = longPreferencesKey("last_review_prompt_at")
+        val LEGACY_LAST_REVIEW = longPreferencesKey("last_review_prompt_at")
+        val MILESTONE_COUNT = intPreferencesKey("milestoneCount")
+        val LAST_REVIEW_ASK_DAY = longPreferencesKey("lastReviewAskEpochDay")
+        val REVIEW_ASK_COUNT = intPreferencesKey("reviewAskCount")
+        val RATE_TAPPED_MANUALLY = booleanPreferencesKey("rateTappedManually")
     }
 }

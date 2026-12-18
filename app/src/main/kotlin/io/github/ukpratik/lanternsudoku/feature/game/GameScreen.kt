@@ -78,6 +78,7 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.withResumed
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ukpratik.lanternsudoku.R
@@ -118,8 +119,11 @@ fun GameScreen(
     onLeave: () -> Unit,
     onOpenGame: (Long) -> Unit,
     onOpenSettings: () -> Unit,
-    /** Leaving the summary of a game just completed, for Home (US-025: the only moment a rate prompt may follow). */
-    onCompletionLeft: () -> Unit = {},
+    /**
+     * US-025: the summary of a puzzle just solved has been on screen, resumed, for [REVIEW_AFTER_CELEBRATION_MS] (the
+     * glow's warm-up and settle are over). The only moment a rate prompt may follow: never mid-game, never from a button.
+     */
+    onCompletionCelebrated: () -> Unit = {},
 ) {
     val ui by vm.state.collectAsStateWithLifecycle()
     val view = LocalView.current
@@ -195,13 +199,15 @@ fun GameScreen(
                 val completion = ui.completion
                 if (game.status == Status.COMPLETED && completion != null) {
                     val context = LocalContext.current
+                    val celebrated by rememberUpdatedState(onCompletionCelebrated)
+                    LaunchedEffect(completion.gameId) {
+                        delay(REVIEW_AFTER_CELEBRATION_MS)
+                        lifecycleOwner.lifecycle.withResumed { celebrated() }
+                    }
                     CompletionContent(
                         gridSummary = GameState.gridSummary(game),
                         summary = completion,
-                        onClose = {
-                            onCompletionLeft()
-                            onLeave()
-                        },
+                        onClose = onLeave,
                         onNewGame = vm::newGameSameLevel,
                         onShare = { ShareText.share(context, it) },
                         modifier = Modifier.width(geo.column.dp),
@@ -804,3 +810,6 @@ private fun MenuRow(icon: Int, title: String, sub: String?, onClick: () -> Unit)
         }
     }
 }
+
+/** US-025: the completion glow takes 1 s (Completion.kt: 600 ms warm-up + 400 ms settle); the rate prompt waits a beat more. */
+internal const val REVIEW_AFTER_CELEBRATION_MS = 1_500L

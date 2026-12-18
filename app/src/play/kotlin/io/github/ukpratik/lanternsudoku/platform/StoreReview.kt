@@ -18,6 +18,8 @@ class PlayReviewPrompter(private val manager: ReviewManager) : ReviewPrompter {
         try {
             val info = manager.requestReview()
             manager.launchReview(activity, info)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) { // no Play Store, not from Play, or quota: the player just doesn't see a dialog
             Log.i("ReviewPrompter", "Review flow unavailable: ${e.javaClass.simpleName}")
         }
@@ -25,5 +27,8 @@ class PlayReviewPrompter(private val manager: ReviewManager) : ReviewPrompter {
 }
 
 object StoreReview {
+    /** Settings shows "Rate on Google Play". */
+    const val OFFERS_STORE_RATING = true
+
     fun prompter(context: Context): ReviewPrompter = PlayReviewPrompter(ReviewManagerFactory.create(context))
 }

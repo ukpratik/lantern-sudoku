@@ -73,13 +73,31 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun appMarks_coachMarksFirstLaunchAndReviewPrompt() = runTest {
+    fun appMarks_coachMarksAndFirstLaunch() = runTest {
         val repo = tmp.repo(backgroundScope)
         assertThat(repo.marks()).isEqualTo(AppMarks())
         repo.setCoachMarks(3)
         repo.recordFirstLaunch(20_000)
         repo.recordFirstLaunch(20_005) // recorded once: a later launch never moves the first day
-        repo.recordReviewPrompt(1_234L)
-        assertThat(repo.marks()).isEqualTo(AppMarks(coachMarks = 3, firstLaunchEpochDay = 20_000, lastReviewPromptAt = 1_234L))
+        assertThat(repo.marks()).isEqualTo(AppMarks(coachMarks = 3, firstLaunchEpochDay = 20_000))
+    }
+
+    @Test
+    fun reviewState_persistsInTheSettingsStore() = runTest {
+        val file = java.io.File(tmp.root, "settings.preferences_pb")
+        val scope = kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + kotlinx.coroutines.Job())
+        val repo = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) { file })
+        assertThat(repo.reviewState()).isEqualTo(ReviewState())
+        repo.recordPuzzleSolved { 7 } // first count: seeded from the database
+        repo.recordPuzzleSolved { error("seeded once only") }
+        repo.recordReviewAsk(20_100)
+        repo.recordReviewAsk(20_101)
+        repo.setRateTappedManually()
+        val expected = ReviewState(milestoneCount = 8, lastReviewAskEpochDay = 20_101, reviewAskCount = 2, rateTappedManually = true)
+        assertThat(repo.reviewState()).isEqualTo(expected)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        // The same file read again (as after a backup restore) gives the same state: it lives in files/datastore.
+        val again = SettingsRepository(PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        assertThat(again.reviewState()).isEqualTo(expected)
     }
 }

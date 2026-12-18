@@ -2,13 +2,23 @@
 package io.github.ukpratik.lanternsudoku.platform
 
 import android.app.Activity
+import io.github.ukpratik.lanternsudoku.data.ReviewState
+import io.github.ukpratik.lanternsudoku.data.SettingsRepository
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.Clock
+import java.time.LocalDate
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The store's rating dialog (US-025, LLD §4.12). play: Google Play In-App Review; fdroid: nothing (no proprietary
- * library, ADR-008). Whether to ask at all is [RatePolicy]'s call, made before this is reached.
+ * library, ADR-008). Whether to ask at all is [ReviewPromptPolicy]'s call, made before this is reached.
  */
 fun interface ReviewPrompter {
-    /** Requests the review flow. Play decides whether it shows (quota); nothing is reported back. */
+    /**
+     * Requests the review flow. Play decides whether it shows (per-account quota, nothing for people who already rated)
+     * and never reports back whether it did or whether the player rated.
+     */
     suspend fun launch(activity: Activity)
 
     companion object {
@@ -17,39 +27,71 @@ fun interface ReviewPrompter {
 }
 
 /**
- * US-025 rules (PRD §6, TC-190): only right after a completion (the caller makes sure of that), at least 5 completed
- * puzzles, never on the day of the first launch, at most once per 60 days. Pure, so it's unit-tested on both flavours.
+ * US-025 rules, pure so both flavours unit-test them: ask only after [minMilestone] solved puzzles, at most once per
+ * calendar day ([today] is the injectable clock), at most once per session, never after [maxAsks] requests on this
+ * install, and never again once the player rated on their own from Settings.
  */
-object RatePolicy {
-    const val MIN_COMPLETED = 5
-    const val QUIET_DAYS = 60L
-    private const val DAY_MS = 86_400_000L
+class ReviewPromptPolicy(
+    private val today: () -> LocalDate,
+    val minMilestone: Int = MIN_SOLVED,
+    val maxAsks: Int = MAX_ASKS,
+) {
+    constructor(clock: Clock) : this({ LocalDate.now(clock) })
 
-    fun shouldAsk(completed: Int, todayEpochDay: Long, firstLaunchEpochDay: Long?, lastPromptAtMs: Long, nowMs: Long): Boolean =
-        completed >= MIN_COMPLETED &&
-            firstLaunchEpochDay != null && todayEpochDay > firstLaunchEpochDay &&
-            (lastPromptAtMs <= 0L || nowMs - lastPromptAtMs >= QUIET_DAYS * DAY_MS)
+    fun todayEpochDay(): Long = today().toEpochDay()
+
+    fun shouldAsk(state: ReviewState, askedThisSession: Boolean): Boolean =
+        !askedThisSession &&
+            !state.rateTappedManually &&
+            state.reviewAskCount < maxAsks &&
+            state.milestoneCount >= minMilestone &&
+            state.lastReviewAskEpochDay != todayEpochDay()
+
+    companion object {
+        /** From the 2nd solved puzzle on. */
+        const val MIN_SOLVED = 2
+
+        /** Requests per install; Google's own quota is per account and survives a reinstall. */
+        const val MAX_ASKS = 5
+    }
 }
 
 /**
- * Asks for a rating when [RatePolicy] allows (US-025), recording the request first so a quota-hidden dialog still
- * counts toward the 60 days (LLD §4.12). Called once the player leaves the summary of a puzzle they just completed
- * (TC-192): never mid-game, never on the summary itself.
+ * Asks for a rating when [ReviewPromptPolicy] allows (US-025). The request is recorded before the flow is launched, so
+ * a quota-hidden dialog still counts as that day's ask; failures are silent. Called a moment after the completion
+ * celebration of a puzzle just solved (never mid-game, never from a button).
+ *
+ * @param existingSolved the database's completed-game count, used once to seed [ReviewState.milestoneCount] on installs
+ *   that solved puzzles before the counter existed.
  */
-class RatePrompt(
-    private val settings: io.github.ukpratik.lanternsudoku.data.SettingsRepository,
-    private val completedCount: suspend () -> Int,
-    private val todayEpochDay: () -> Long,
+class ReviewPrompt(
+    private val settings: SettingsRepository,
+    private val policy: ReviewPromptPolicy,
     private val prompter: ReviewPrompter,
-    private val now: () -> Long = System::currentTimeMillis,
+    private val existingSolved: suspend () -> Int,
 ) {
-    /** True when the review flow was requested. */
-    suspend fun maybeAsk(activity: Activity): Boolean {
-        val marks = settings.marks()
-        val at = now()
-        if (!RatePolicy.shouldAsk(completedCount(), todayEpochDay(), marks.firstLaunchEpochDay, marks.lastReviewPromptAt, at)) return false
-        settings.recordReviewPrompt(at)
-        prompter.launch(activity)
-        return true
+    private val mutex = Mutex()
+    private var askedThisSession = false
+
+    /** A puzzle was just solved: counts towards the milestone. */
+    suspend fun onPuzzleSolved() = mutex.withLock { settings.recordPuzzleSolved(existingSolved) }
+
+    /** Settings › Rate on Google Play was tapped: never ask again. */
+    suspend fun onRateTappedManually() = mutex.withLock { settings.setRateTappedManually() }
+
+    /** True when the review flow was requested (Play may still show nothing). */
+    suspend fun maybeAsk(activity: Activity): Boolean = mutex.withLock {
+        val state = settings.reviewState()
+        if (!policy.shouldAsk(state, askedThisSession)) return@withLock false
+        askedThisSession = true
+        try {
+            settings.recordReviewAsk(policy.todayEpochDay())
+            prompter.launch(activity)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) { // storage or Play trouble: the player just doesn't see a dialog
+            android.util.Log.i("ReviewPrompt", "Review ask skipped: ${e.javaClass.simpleName}")
+        }
+        true
     }
 }

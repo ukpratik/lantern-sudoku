@@ -9,6 +9,7 @@ class NoReviewTest {
     @Test
     fun fdroidNeverAsks_andShipsNoPlayLibrary() {
         assertThat(StoreReview.prompter(android.content.ContextWrapper(null))).isSameInstanceAs(ReviewPrompter.NONE)
+        assertThat(StoreReview.OFFERS_STORE_RATING).isFalse() // no "Rate on Google Play" row
         assertThat(runCatching { Class.forName("com.google.android.play.core.review.ReviewManager") }.isFailure).isTrue()
     }
 }

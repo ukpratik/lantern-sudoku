@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.ukpratik.lanternsudoku.feature.settings
 
+import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.annotation.DrawableRes
@@ -116,7 +117,15 @@ class SettingsViewModel(private val repository: SettingsRepository) : ViewModel(
  * and persists. PRD v1.3: the limit is only available while Show mistakes is on. Sounds stays hidden (D-020, D-044).
  */
 @Composable
-fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenLicences: () -> Unit = {}, onOpenLearn: () -> Unit = {}, onOpenSupport: () -> Unit = {}) {
+fun SettingsScreen(
+    vm: SettingsViewModel,
+    onBack: () -> Unit,
+    onOpenLicences: () -> Unit = {},
+    onOpenLearn: () -> Unit = {},
+    onOpenSupport: () -> Unit = {},
+    /** US-025, play flavour only (null hides the row): open the Play listing to rate by hand. */
+    onRateOnPlay: ((Context) -> Unit)? = null,
+) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
     val view = LocalView.current
@@ -239,6 +248,12 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenLicences: ()
 
                     SectionHeader(R.string.settings_about_header)
                     LinkRow(R.drawable.ic_favorite, R.string.settings_support, R.string.settings_support_summary, null, onOpenSupport)
+                    if (onRateOnPlay != null) {
+                        val rateContext = LocalContext.current
+                        LinkRow(R.drawable.ic_star, R.string.settings_rate_play, R.string.settings_rate_play_summary, null) {
+                            onRateOnPlay(rateContext)
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         RowIcon(R.drawable.ic_privacy)
                         Column(Modifier.weight(1f)) {

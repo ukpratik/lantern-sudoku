@@ -27,6 +27,8 @@ import io.github.ukpratik.lanternsudoku.feature.learn.LearnScreen
 import io.github.ukpratik.lanternsudoku.feature.settings.LicencesScreen
 import io.github.ukpratik.lanternsudoku.feature.support.SupportScreen
 import io.github.ukpratik.lanternsudoku.feature.support.SupportViewModel
+import io.github.ukpratik.lanternsudoku.platform.StoreListing
+import io.github.ukpratik.lanternsudoku.platform.StoreReview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -59,6 +61,7 @@ fun LanternNavHost(container: AppContainer, openGame: Flow<Long>, nav: NavHostCo
                             settings = container.settingsRepository.settings,
                             now = SystemClock::elapsedRealtime,
                             coach = container.coachMarks,
+                            onSolved = container.reviewPrompt::onPuzzleSolved,
                         )
                     }
                 },
@@ -68,15 +71,30 @@ fun LanternNavHost(container: AppContainer, openGame: Flow<Long>, nav: NavHostCo
                 onLeave = { nav.popBackStack(HomeRoute, inclusive = false) },
                 onOpenGame = { id -> nav.navigate(GameRoute(id)) { popUpTo(HomeRoute) } },
                 onOpenSettings = { nav.navigate(SettingsRoute) },
-                onCompletionLeft = {
-                    // US-025: after the summary of a puzzle just completed, on the way Home (never mid-game, TC-192).
-                    activity?.let { a -> container.appScope.launch(Dispatchers.Main) { container.ratePrompt.maybeAsk(a) } }
+                onCompletionCelebrated = {
+                    // US-025: on the summary of a puzzle just solved, after its celebration (never mid-game, TC-192).
+                    activity?.let { a -> container.appScope.launch(Dispatchers.Main) { container.reviewPrompt.maybeAsk(a) } }
                 },
             )
         }
         composable<SettingsRoute> {
             val vm: SettingsViewModel = viewModel(factory = viewModelFactory { initializer { SettingsViewModel(container.settingsRepository) } })
-            SettingsScreen(vm, onBack = { nav.popBackStack() }, onOpenLicences = { nav.navigate(LicencesRoute) }, onOpenLearn = { nav.navigate(LearnRoute) }, onOpenSupport = { nav.navigate(SupportRoute) })
+            SettingsScreen(
+                vm,
+                onBack = { nav.popBackStack() },
+                onOpenLicences = { nav.navigate(LicencesRoute) },
+                onOpenLearn = { nav.navigate(LearnRoute) },
+                onOpenSupport = { nav.navigate(SupportRoute) },
+                // US-025: play flavour only. Rating by hand means the app never asks again.
+                onRateOnPlay = if (StoreReview.OFFERS_STORE_RATING) {
+                    { context ->
+                        StoreListing.open(context)
+                        container.appScope.launch { container.reviewPrompt.onRateTappedManually() }
+                    }
+                } else {
+                    null
+                },
+            )
         }
         composable<SupportRoute> {
             val vm: SupportViewModel = viewModel(factory = viewModelFactory { initializer { SupportViewModel(container.tipJar) } })

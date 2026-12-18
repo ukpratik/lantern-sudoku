@@ -2,6 +2,7 @@
 package io.github.ukpratik.lanternsudoku.feature.game
 
 import android.database.sqlite.SQLiteException
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.ukpratik.lanternsudoku.data.CompletionSummary
@@ -19,6 +20,7 @@ import io.github.ukpratik.lanternsudoku.engine.game.HapticKind
 import io.github.ukpratik.lanternsudoku.engine.game.Status
 import io.github.ukpratik.lanternsudoku.engine.model.Level
 import io.github.ukpratik.lanternsudoku.platform.DebugHooks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -77,6 +79,8 @@ class GameViewModel(
     private val now: () -> Long,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val coach: CoachMarkStore? = null,
+    /** US-025: a puzzle was just solved (the rate prompt's milestone). Runs before the summary shows. */
+    private val onSolved: suspend () -> Unit = {},
 ) : ViewModel() {
     private val _state = MutableStateFlow(GameUiState())
     val state: StateFlow<GameUiState> = _state.asStateFlow()
@@ -302,6 +306,13 @@ class GameViewModel(
         saveQueue.offer(SaveRequest.Complete(gameId, s, clock.elapsedMs()))
         viewModelScope.launch {
             saveQueue.flush()
+            try {
+                onSolved()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { // the rate prompt's counter is bookkeeping: never block the summary on it
+                Log.i("GameViewModel", "Solved count not recorded: ${e.javaClass.simpleName}")
+            }
             // If the completing write failed (storage full), the summary still shows from memory, without the best-time
             // comparison; the save-failed message has already told the player.
             val read = try {

@@ -20,7 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import io.github.ukpratik.lanternsudoku.data.Settings
 import io.github.ukpratik.lanternsudoku.feature.game.CoachMarkStore
-import io.github.ukpratik.lanternsudoku.platform.RatePrompt
+import io.github.ukpratik.lanternsudoku.platform.ReviewPrompt
+import io.github.ukpratik.lanternsudoku.platform.ReviewPromptPolicy
 import io.github.ukpratik.lanternsudoku.platform.StoreReview
 import io.github.ukpratik.lanternsudoku.platform.StoreTips
 import io.github.ukpratik.lanternsudoku.platform.TipJar
@@ -55,9 +56,14 @@ class AppContainer(context: Context) {
     /** US-024: first-game tips, progress in DataStore. */
     val coachMarks: CoachMarkStore by lazy { CoachMarkStore(settingsRepository) { gameRepository.startedCount() } }
 
-    /** US-025: the play flavour's In-App Review, the fdroid flavour's no-op (ADR-008). */
-    val ratePrompt: RatePrompt by lazy {
-        RatePrompt(settingsRepository, { gameRepository.completedCount() }, { today.refresh().toEpochDay() }, StoreReview.prompter(appContext))
+    /** US-025: the play flavour's In-App Review, the fdroid flavour's no-op (ADR-008). One per process = one session. */
+    val reviewPrompt: ReviewPrompt by lazy {
+        ReviewPrompt(
+            settings = settingsRepository,
+            policy = ReviewPromptPolicy(today = { today.refresh() }),
+            prompter = StoreReview.prompter(appContext),
+            existingSolved = { gameRepository.completedCount() },
+        )
     }
 
     /** Settings › Support Lantern: Play Billing tips (play) or a GitHub Sponsors link (fdroid). Connects on first use. */
