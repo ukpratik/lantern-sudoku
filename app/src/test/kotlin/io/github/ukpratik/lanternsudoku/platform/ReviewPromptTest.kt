@@ -25,13 +25,34 @@ class ReviewPromptTest {
     val tmp = TemporaryFolder()
 
     private var today = LocalDate.of(2026, 12, 18)
+    private var prepares = 0
     private var launches = 0
+    private var summaryFree = true
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).get() }
+
+    /** Fake store flow. [whilePreparing] runs while Play prepares the dialog (the player tapping New game, say). */
+    private fun fakePrompter(failPrepare: Boolean = false, failShow: Boolean = false, whilePreparing: () -> Unit = {}) =
+        object : ReviewPrompter {
+            override suspend fun prepare(activity: Activity): Any? {
+                prepares++
+                if (failPrepare) error("no Play Store")
+                whilePreparing()
+                return "ticket"
+            }
+
+            override suspend fun show(activity: Activity, ticket: Any) {
+                assertThat(ticket).isEqualTo("ticket")
+                launches++
+                if (failShow) error("launch failed")
+            }
+        }
+
+    private suspend fun ReviewPrompt.ask() = maybeAsk(activity) { summaryFree }
 
     private fun settings(scope: CoroutineScope, name: String = "s") =
         SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) { java.io.File(tmp.root, "$name.preferences_pb") })
 
-    private fun prompt(settings: SettingsRepository, prompter: ReviewPrompter = ReviewPrompter { launches++ }, dbSolved: Int = 0) =
+    private fun prompt(settings: SettingsRepository, prompter: ReviewPrompter = fakePrompter(), dbSolved: Int = 0) =
         ReviewPrompt(settings, ReviewPromptPolicy(today = { today }), prompter, existingSolved = { dbSolved })
 
     @Test
@@ -39,16 +60,16 @@ class ReviewPromptTest {
         val s = settings(backgroundScope)
         val p = prompt(s, dbSolved = 1) // the first solve's DB count includes it
         p.onPuzzleSolved()
-        assertThat(p.maybeAsk(activity)).isFalse() // 1 solved
+        assertThat(p.ask()).isFalse() // 1 solved
         p.onPuzzleSolved()
         assertThat(s.reviewState().milestoneCount).isEqualTo(2)
-        assertThat(p.maybeAsk(activity)).isTrue()
+        assertThat(p.ask()).isTrue()
         assertThat(launches).isEqualTo(1)
         assertThat(s.reviewState()).isEqualTo(ReviewState(2, today.toEpochDay(), 1, false))
 
         p.onPuzzleSolved()
         today = today.plusDays(1)
-        assertThat(p.maybeAsk(activity)).isFalse() // same session (process), even on a new day
+        assertThat(p.ask()).isFalse() // same session (process), even on a new day
         assertThat(launches).isEqualTo(1)
     }
 
@@ -57,11 +78,11 @@ class ReviewPromptTest {
         val s = settings(backgroundScope)
         prompt(s, dbSolved = 3).onPuzzleSolved()
         assertThat(s.reviewState().milestoneCount).isEqualTo(3) // seeded from the database once
-        assertThat(prompt(s).maybeAsk(activity)).isTrue()
-        assertThat(prompt(s).maybeAsk(activity)).isFalse() // a new session, the same day
+        assertThat(prompt(s).ask()).isTrue()
+        assertThat(prompt(s).ask()).isFalse() // a new session, the same day
         repeat(10) {
             today = today.plusDays(1)
-            prompt(s).maybeAsk(activity) // one new session a day
+            prompt(s).ask() // one new session a day
         }
         assertThat(launches).isEqualTo(5)
         assertThat(s.reviewState().reviewAskCount).isEqualTo(5)
@@ -73,18 +94,66 @@ class ReviewPromptTest {
         val p = prompt(s, dbSolved = 4)
         p.onPuzzleSolved()
         p.onRateTappedManually()
-        assertThat(p.maybeAsk(activity)).isFalse()
+        assertThat(p.ask()).isFalse()
         assertThat(launches).isEqualTo(0)
         assertThat(s.reviewState().rateTappedManually).isTrue()
     }
 
     @Test
-    fun silentWhenTheStoreFails_andTheAskStillCounts() = runTest {
+    fun silentWhenTheStoreFailsToPrepare_andNothingIsUsedUp() = runTest {
         val s = settings(backgroundScope)
-        val p = prompt(s, prompter = { error("no Play Store") }, dbSolved = 2)
+        val p = prompt(s, prompter = fakePrompter(failPrepare = true), dbSolved = 2)
         p.onPuzzleSolved()
-        assertThat(p.maybeAsk(activity)).isTrue() // no exception escapes
+        assertThat(p.ask()).isFalse() // no exception escapes
+        assertThat(launches).isEqualTo(0)
+        assertThat(s.reviewState().reviewAskCount).isEqualTo(0)
+        assertThat(s.reviewState().lastReviewAskEpochDay).isNotEqualTo(today.toEpochDay())
+    }
+
+    @Test
+    fun silentWhenTheDialogFailsToLaunch_andTheAskCounts() = runTest {
+        val s = settings(backgroundScope)
+        val p = prompt(s, prompter = fakePrompter(failShow = true), dbSolved = 2)
+        p.onPuzzleSolved()
+        assertThat(p.ask()).isTrue() // launched (then failed): no exception escapes
         assertThat(s.reviewState().reviewAskCount).isEqualTo(1)
+    }
+
+    /** ISS-019 / ISS-020, the check before preparing: the summary isn't free, so Play isn't even asked. */
+    @Test
+    fun noAsk_andNothingUsedUp_whileTheSummaryIsNotFree() = runTest {
+        val s = settings(backgroundScope)
+        val p = prompt(s, dbSolved = 2)
+        p.onPuzzleSolved()
+        summaryFree = false // in the background, a sheet open, or New game tapped
+        assertThat(p.ask()).isFalse()
+        assertThat(prepares).isEqualTo(0)
+        assertThat(launches).isEqualTo(0)
+        assertThat(s.reviewState()).isEqualTo(ReviewState(2, null, 0, false))
+
+        summaryFree = true // the next solve the same day, same session, may still ask
+        p.onPuzzleSolved()
+        assertThat(p.ask()).isTrue()
+        assertThat(launches).isEqualTo(1)
+        assertThat(s.reviewState().reviewAskCount).isEqualTo(1)
+    }
+
+    /** ISS-019 / ISS-020, the check after preparing: the player moved on while Play prepared, so no dialog over it. */
+    @Test
+    fun noDialog_andNothingUsedUp_whenThePlayerMovedOnWhilePlayPrepared() = runTest {
+        val s = settings(backgroundScope)
+        val p = prompt(s, prompter = fakePrompter(whilePreparing = { summaryFree = false }), dbSolved = 2)
+        p.onPuzzleSolved()
+        assertThat(p.ask()).isFalse()
+        assertThat(prepares).isEqualTo(1)
+        assertThat(launches).isEqualTo(0)
+        assertThat(s.reviewState().reviewAskCount).isEqualTo(0)
+        assertThat(s.reviewState().lastReviewAskEpochDay).isNotEqualTo(today.toEpochDay())
+
+        summaryFree = true
+        prompt(s).onPuzzleSolved()
+        assertThat(prompt(s).ask()).isTrue() // the day and the cap were not used up
+        assertThat(launches).isEqualTo(1)
     }
 
     @Test

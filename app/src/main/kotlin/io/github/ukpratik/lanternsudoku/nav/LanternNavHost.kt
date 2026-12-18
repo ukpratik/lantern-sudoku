@@ -71,9 +71,10 @@ fun LanternNavHost(container: AppContainer, openGame: Flow<Long>, nav: NavHostCo
                 onLeave = { nav.popBackStack(HomeRoute, inclusive = false) },
                 onOpenGame = { id -> nav.navigate(GameRoute(id)) { popUpTo(HomeRoute) } },
                 onOpenSettings = { nav.navigate(SettingsRoute) },
-                onCompletionCelebrated = {
-                    // US-025: on the summary of a puzzle just solved, after its celebration (never mid-game, TC-192).
-                    activity?.let { a -> container.appScope.launch(Dispatchers.Main) { container.reviewPrompt.maybeAsk(a) } }
+                onCompletionCelebrated = { summaryFree ->
+                    // US-025: on the summary of a puzzle just solved, after its celebration (never mid-game, TC-192),
+                    // and only while that summary is still free for it (checked before and after Play prepares).
+                    activity?.let { a -> container.appScope.launch(Dispatchers.Main) { container.reviewPrompt.maybeAsk(a, summaryFree) } }
                 },
             )
         }

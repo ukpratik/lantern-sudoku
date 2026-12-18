@@ -13,17 +13,19 @@ import kotlin.coroutines.cancellation.CancellationException
 /**
  * The store's rating dialog (US-025, LLD §4.12). play: Google Play In-App Review; fdroid: nothing (no proprietary
  * library, ADR-008). Whether to ask at all is [ReviewPromptPolicy]'s call, made before this is reached.
+ *
+ * Two steps, so [ReviewPrompt] can look at the screen again in between: [prepare] takes a moment (Play's
+ * `requestReview` talks to the Play Store app), and by then the player may have left the summary.
  */
-fun interface ReviewPrompter {
-    /**
-     * Requests the review flow. Play decides whether it shows (per-account quota, nothing for people who already rated)
-     * and never reports back whether it did or whether the player rated.
-     */
-    suspend fun launch(activity: Activity)
+interface ReviewPrompter {
+    /** Prepares the flow (Play: `requestReview`). Null when there is nothing to show; never throws for store trouble. */
+    suspend fun prepare(activity: Activity): Any?
 
-    companion object {
-        val NONE = ReviewPrompter { }
-    }
+    /**
+     * Launches the prepared flow (Play: `launchReview`). Play decides whether it shows (per-account quota, nothing for
+     * people who already rated) and never reports back whether it did or whether the player rated.
+     */
+    suspend fun show(activity: Activity, ticket: Any)
 }
 
 /**
@@ -57,9 +59,13 @@ class ReviewPromptPolicy(
 }
 
 /**
- * Asks for a rating when [ReviewPromptPolicy] allows (US-025). The request is recorded before the flow is launched, so
- * a quota-hidden dialog still counts as that day's ask; failures are silent. Called a moment after the completion
- * celebration of a puzzle just solved (never mid-game, never from a button).
+ * Asks for a rating when [ReviewPromptPolicy] allows (US-025). Called a moment after the completion celebration of a
+ * puzzle just solved (never mid-game, never from a button). Failures are silent.
+ *
+ * [maybeAsk] takes `summaryFree`: true only while the completion summary is the visible, resumed screen, with no sheet
+ * or dialog over it and the player not moving on (New game, Close, Back). It is checked before the flow is prepared and
+ * again after, right before it is shown (ISS-019, ISS-020). The ask (day + count, and this session's) is recorded only
+ * when the flow is actually launched, so a skipped attempt uses up neither the day nor the cap.
  *
  * @param existingSolved the database's completed-game count, used once to seed [ReviewState.milestoneCount] on installs
  *   that solved puzzles before the counter existed.
@@ -79,18 +85,22 @@ class ReviewPrompt(
     /** Settings › Rate on Google Play was tapped: never ask again. */
     suspend fun onRateTappedManually() = mutex.withLock { settings.setRateTappedManually() }
 
-    /** True when the review flow was requested (Play may still show nothing). */
-    suspend fun maybeAsk(activity: Activity): Boolean = mutex.withLock {
-        val state = settings.reviewState()
-        if (!policy.shouldAsk(state, askedThisSession)) return@withLock false
-        askedThisSession = true
+    /** True when the review flow was launched (Play may still show nothing). */
+    suspend fun maybeAsk(activity: Activity, summaryFree: () -> Boolean = { true }): Boolean = mutex.withLock {
         try {
+            if (!summaryFree()) return@withLock false
+            if (!policy.shouldAsk(settings.reviewState(), askedThisSession)) return@withLock false
+            val ticket = prompter.prepare(activity) ?: return@withLock false
+            // Preparing took a moment: the player may have tapped New game, opened a sheet or left the app meanwhile.
+            if (!summaryFree()) return@withLock false
+            askedThisSession = true
             settings.recordReviewAsk(policy.todayEpochDay())
-            prompter.launch(activity)
+            prompter.show(activity, ticket)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) { // storage or Play trouble: the player just doesn't see a dialog
             android.util.Log.i("ReviewPrompt", "Review ask skipped: ${e.javaClass.simpleName}")
+            return@withLock askedThisSession // recorded only if it failed in or after show
         }
         true
     }

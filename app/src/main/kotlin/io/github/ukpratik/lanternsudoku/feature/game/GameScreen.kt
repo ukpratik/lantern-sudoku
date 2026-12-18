@@ -77,8 +77,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.withResumed
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ukpratik.lanternsudoku.R
@@ -120,10 +120,12 @@ fun GameScreen(
     onOpenGame: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     /**
-     * US-025: the summary of a puzzle just solved has been on screen, resumed, for [REVIEW_AFTER_CELEBRATION_MS] (the
-     * glow's warm-up and settle are over). The only moment a rate prompt may follow: never mid-game, never from a button.
+     * US-025: the summary of a puzzle just solved has been on screen for [REVIEW_AFTER_CELEBRATION_MS] (the glow's
+     * warm-up and settle are over). The only moment a rate prompt may follow: never mid-game, never from a button.
+     * The argument says, whenever asked, whether the summary is still free for it ([reviewMayShow]); the prompt checks
+     * it before preparing the store's dialog and again before showing it.
      */
-    onCompletionCelebrated: () -> Unit = {},
+    onCompletionCelebrated: (summaryFree: () -> Boolean) -> Unit = {},
 ) {
     val ui by vm.state.collectAsStateWithLifecycle()
     val view = LocalView.current
@@ -152,7 +154,12 @@ fun GameScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    BackHandler { vm.onBack() }
+    // US-025: the player chose to move on from the summary (New game, Close or Back): no rate prompt any more.
+    var movedOn by remember { mutableStateOf(false) }
+    BackHandler {
+        if (ui.game?.status == Status.COMPLETED) movedOn = true
+        vm.onBack()
+    }
 
     var confirmRestart by remember { mutableStateOf(false) }
     var confirmFill by remember { mutableStateOf(false) }
@@ -200,15 +207,37 @@ fun GameScreen(
                 if (game.status == Status.COMPLETED && completion != null) {
                     val context = LocalContext.current
                     val celebrated by rememberUpdatedState(onCompletionCelebrated)
+                    val overlayOpen by rememberUpdatedState(ui.continueOrNew != null || confirmFill || confirmRestart)
+                    val summaryComposed = remember { AtomicBoolean(false) }
+                    DisposableEffect(completion.gameId) {
+                        summaryComposed.set(true)
+                        onDispose { summaryComposed.set(false) }
+                    }
                     LaunchedEffect(completion.gameId) {
                         delay(REVIEW_AFTER_CELEBRATION_MS)
-                        lifecycleOwner.lifecycle.withResumed { celebrated() }
+                        // ISS-020: no waiting for a return from the background. If the summary isn't free now (app in
+                        // the background, a sheet open, New game tapped), the prompt skips this attempt and nothing is
+                        // used up; the next solve may ask.
+                        celebrated {
+                            reviewMayShow(
+                                resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                                summaryComposed = summaryComposed.get(),
+                                overlayOpen = overlayOpen,
+                                movedOn = movedOn,
+                            )
+                        }
                     }
                     CompletionContent(
                         gridSummary = GameState.gridSummary(game),
                         summary = completion,
-                        onClose = onLeave,
-                        onNewGame = vm::newGameSameLevel,
+                        onClose = {
+                            movedOn = true
+                            onLeave()
+                        },
+                        onNewGame = {
+                            movedOn = true // ISS-019: also before a daily's Continue / Start new sheet opens
+                            vm.newGameSameLevel()
+                        },
                         onShare = { ShareText.share(context, it) },
                         modifier = Modifier.width(geo.column.dp),
                     )
@@ -810,6 +839,15 @@ private fun MenuRow(icon: Int, title: String, sub: String?, onClick: () -> Unit)
         }
     }
 }
+
+/**
+ * US-025 (ISS-019, ISS-020): Play's rating dialog may be prepared or shown only while the completion summary is the
+ * visible, resumed screen ([resumed]: this destination's lifecycle, so not after Home, the share sheet or navigating
+ * away; [summaryComposed]: the summary is still what this screen shows), with no sheet or dialog over it
+ * ([overlayOpen]: the daily's Continue / Start new sheet) and the player not moving on ([movedOn]: New game, Close, Back).
+ */
+internal fun reviewMayShow(resumed: Boolean, summaryComposed: Boolean, overlayOpen: Boolean, movedOn: Boolean): Boolean =
+    resumed && summaryComposed && !overlayOpen && !movedOn
 
 /** US-025: the completion glow takes 1 s (Completion.kt: 600 ms warm-up + 400 ms settle); the rate prompt waits a beat more. */
 internal const val REVIEW_AFTER_CELEBRATION_MS = 1_500L
