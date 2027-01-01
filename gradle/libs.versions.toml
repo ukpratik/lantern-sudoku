@@ -22,7 +22,7 @@ profileinstaller = "1.4.1"
 # Play flavour only (US-025, ADR-008): the In-App Review API
 playReview = "2.0.2"
 # Play flavour only (tip jar, D-0xx): Google Play Billing. Adds only com.android.vending.BILLING to the Play APK.
-playBilling = "9.1.0"
+playBilling = "9.2.1"
 # Baseline profile + startup macrobenchmark (:baselineprofile, NFR-001); device-only, never in the unit-test run
 benchmark = "1.5.0"
 uiautomator = "2.4.0"
